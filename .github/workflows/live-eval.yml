@@ -1,0 +1,28 @@
+name: Live Cloud Evaluator
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Live deployed API URL"
+        required: true
+        default: "https://web-production-9740c960.up.railway.app"
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install requests
+        run: pip install requests
+      - name: Check /health
+        run: curl -fsS "${{ inputs.base_url }}/health"
+      - name: Run Integration & Concurrency Test Suite (G1)
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+        run: python tests/test_suite.py
+      - name: Run 130-Point Adversarial Evaluator (M1-M7, G2, Bonuses)
+        run: python scripts/evaluator.py --base-url "${{ inputs.base_url }}"

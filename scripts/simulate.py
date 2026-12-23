@@ -110,7 +110,7 @@ def run_simulation(
                             f"{base_url}/api/riders/{rid}/location",
                             json={"lat": round(rider_coords[rid][0], 6), "lng": round(rider_coords[rid][1], 6)},
                             headers=headers,
-                            timeout=5,
+                            timeout=20,
                         )
                         if pr.status_code == 200:
                             with stats_lock:
@@ -121,14 +121,14 @@ def run_simulation(
 
                 # Poll active pending offers
                 try:
-                    orr = s.get(f"{base_url}/api/riders/{rid}/offers", headers=headers, timeout=5)
+                    orr = s.get(f"{base_url}/api/riders/{rid}/offers", headers=headers, timeout=20)
                     if orr.status_code == 200:
                         for off in orr.json().get("offers", []):
                             did_work = True
                             acc = s.post(
                                 f"{base_url}/api/riders/{rid}/offers/{off['offer_id']}/accept",
                                 headers=headers,
-                                timeout=5,
+                                timeout=20,
                             )
                             if acc.status_code == 200:
                                 oid = off["order_id"]
@@ -156,7 +156,7 @@ def run_simulation(
                             f"{base_url}/api/orders/{item['order_id']}/status",
                             json={"status": "PICKED_UP"},
                             headers=headers,
-                            timeout=5,
+                            timeout=20,
                         )
                         if pk.status_code == 200:
                             item["picked_up"] = True
@@ -167,7 +167,7 @@ def run_simulation(
                             f"{base_url}/api/orders/{item['order_id']}/status",
                             json={"status": "DELIVERED"},
                             headers=headers,
-                            timeout=5,
+                            timeout=20,
                         )
                         if dl.status_code == 200:
                             with stats_lock:

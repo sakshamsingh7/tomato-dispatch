@@ -18,7 +18,12 @@ import threading
 import time
 import uuid
 
-import requests
+import requests as _requests
+from requests.adapters import HTTPAdapter as _HTTPAdapter
+requests = _requests.Session()
+_adapter = _HTTPAdapter(pool_connections=32, pool_maxsize=32)
+requests.mount("https://", _adapter)
+requests.mount("http://", _adapter)
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from scripts.simulate import run_simulation
@@ -56,8 +61,8 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
         )
 
     pts = 0
-    r_docs = requests.get(f"{base_url}/docs", timeout=5)
-    r_oa = requests.get(f"{base_url}/openapi.json", timeout=5)
+    r_docs = requests.get(f"{base_url}/docs", timeout=20)
+    r_oa = requests.get(f"{base_url}/openapi.json", timeout=20)
     if r_docs.status_code == 200 and r_oa.status_code == 200 and "/api/orders" in r_oa.json().get("paths", {}):
         pts += 3
     else:
@@ -80,18 +85,18 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
     else:
         findings.append("API/Eval: /api/eval/actors response contract mismatch")
 
-    r_noauth = requests.get(f"{base_url}/api/orders/does_not_exist", timeout=5)
+    r_noauth = requests.get(f"{base_url}/api/orders/does_not_exist", timeout=20)
     r_wrongrole = requests.post(
         f"{base_url}/api/riders/{actors['riders'][0]['id']}/location",
         json={"lat": 22.5, "lng": 77.3},
         headers=hdr(actors["customers"][0]["token"]),
-        timeout=5,
+        timeout=20,
     )
     r_badval = requests.post(
         f"{base_url}/api/riders/{actors['riders'][0]['id']}/location",
         json={"lat": 999.0, "lng": 77.3},
         headers=hdr(actors["riders"][0]["token"]),
-        timeout=5,
+        timeout=20,
     )
     if (
         r_noauth.status_code == 401
@@ -122,24 +127,24 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
         f"{base_url}/api/orders",
         json={"restaurant_id": rest0["id"], "total": 999.0},
         headers=hdr(c0["token"], {"Idempotency-Key": idem_key}),
-        timeout=5,
+        timeout=20,
     )
     if r_idem_diff.status_code == 409:
         pts += 3
     else:
         findings.append(f"State/Idem: conflict returned {r_idem_diff.status_code}")
 
-    t_unpaid_acc = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "ACCEPTED"}, headers=hdr(rest0["token"]), timeout=5)
-    t_skip_ready = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "READY"}, headers=hdr(rest0["token"]), timeout=5)
-    t_skip_deliv = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "DELIVERED"}, headers=hdr(r0["token"]), timeout=5)
+    t_unpaid_acc = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "ACCEPTED"}, headers=hdr(rest0["token"]), timeout=20)
+    t_skip_ready = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "READY"}, headers=hdr(rest0["token"]), timeout=20)
+    t_skip_deliv = requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "DELIVERED"}, headers=hdr(r0["token"]), timeout=20)
     if t_unpaid_acc.status_code == 409 and t_skip_ready.status_code == 409 and t_skip_deliv.status_code in (403, 409):
         pts += 4
     else:
         findings.append(f"State/Illegal: ({t_unpaid_acc.status_code}, {t_skip_ready.status_code}, {t_skip_deliv.status_code})")
 
-    o_cancel = requests.post(f"{base_url}/api/orders", json={"restaurant_id": rest0["id"], "total": 100.0}, headers=hdr(c0["token"]), timeout=5).json()
-    rc1 = requests.post(f"{base_url}/api/orders/{o_cancel['id']}/status", json={"status": "CANCELLED"}, headers=hdr(c0["token"]), timeout=5)
-    rc2 = requests.post(f"{base_url}/api/orders/{o_cancel['id']}/status", json={"status": "ACCEPTED"}, headers=hdr(rest0["token"]), timeout=5)
+    o_cancel = requests.post(f"{base_url}/api/orders", json={"restaurant_id": rest0["id"], "total": 100.0}, headers=hdr(c0["token"]), timeout=20).json()
+    rc1 = requests.post(f"{base_url}/api/orders/{o_cancel['id']}/status", json={"status": "CANCELLED"}, headers=hdr(c0["token"]), timeout=20)
+    rc2 = requests.post(f"{base_url}/api/orders/{o_cancel['id']}/status", json={"status": "ACCEPTED"}, headers=hdr(rest0["token"]), timeout=20)
     if rc1.status_code == 200 and rc1.json()["status"] == "CANCELLED" and rc2.status_code == 409:
         pts += 3
     else:
@@ -148,7 +153,7 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
 
     pts = 0
     w_bad_sig = pay(oid, 450.0, secret="forged_secret")
-    w_no_sig = requests.post(f"{base_url}/api/payments/webhook", json={"id": "evt_x", "type": "payment.succeeded", "data": {"order_id": oid, "amount": 450.0}}, timeout=5)
+    w_no_sig = requests.post(f"{base_url}/api/payments/webhook", json={"id": "evt_x", "type": "payment.succeeded", "data": {"order_id": oid, "amount": 450.0}}, timeout=20)
     w_stale = pay(oid, 450.0, ts=int(time.time()) - 900)
     if w_bad_sig.status_code == 401 and w_no_sig.status_code == 401 and w_stale.status_code == 401:
         pts += 5
@@ -157,7 +162,7 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
 
     evt_id = f"evt_eval_{uuid.uuid4().hex[:8]}"
     w_ok = pay(oid, 450.0, eid=evt_id)
-    requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "READY"}, headers=hdr(rest0["token"]), timeout=5)
+    requests.post(f"{base_url}/api/orders/{oid}/status", json={"status": "READY"}, headers=hdr(rest0["token"]), timeout=20)
     w_dup = pay(oid, 450.0, eid=evt_id)
     if w_ok.status_code == 200 and w_ok.json().get("processed") is True and w_dup.status_code == 200 and w_dup.json().get("duplicate") is True and w_dup.json().get("order_status") == "READY":
         pts += 5
@@ -172,7 +177,7 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
             f"{base_url}/api/riders/{r0['id']}/location",
             json={"lat": 22.5355 + i * 0.0001, "lng": 77.3910 + i * 0.0001},
             headers=hdr(r0["token"]),
-            timeout=5,
+            timeout=20,
         )
         assert rp.status_code == 200
     ping_elapsed = time.time() - t_ping
@@ -188,19 +193,19 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
     ).json()
     off_r, on_r = loc_actors["riders"][0], loc_actors["riders"][1]
     loc_rest, loc_cust = loc_actors["restaurants"][0], loc_actors["customers"][0]
-    requests.post(f"{base_url}/api/riders/{off_r['id']}/location", json={"lat": 24.1000, "lng": 78.1000, "timestamp": time.time() - 120.0}, headers=hdr(off_r["token"]), timeout=5)
-    requests.post(f"{base_url}/api/riders/{on_r['id']}/location", json={"lat": 24.1080, "lng": 78.1080}, headers=hdr(on_r["token"]), timeout=5)
-    o_loc = requests.post(f"{base_url}/api/orders", json={"restaurant_id": loc_rest["id"], "total": 200.0}, headers=hdr(loc_cust["token"]), timeout=5).json()
+    requests.post(f"{base_url}/api/riders/{off_r['id']}/location", json={"lat": 24.1000, "lng": 78.1000, "timestamp": time.time() - 120.0}, headers=hdr(off_r["token"]), timeout=20)
+    requests.post(f"{base_url}/api/riders/{on_r['id']}/location", json={"lat": 24.1080, "lng": 78.1080}, headers=hdr(on_r["token"]), timeout=20)
+    o_loc = requests.post(f"{base_url}/api/orders", json={"restaurant_id": loc_rest["id"], "total": 200.0}, headers=hdr(loc_cust["token"]), timeout=20).json()
     pay(o_loc["id"], 200.0)
-    requests.post(f"{base_url}/api/orders/{o_loc['id']}/status", json={"status": "READY"}, headers=hdr(loc_rest["token"]), timeout=5)
+    requests.post(f"{base_url}/api/orders/{o_loc['id']}/status", json={"status": "READY"}, headers=hdr(loc_rest["token"]), timeout=20)
     got_online = False
     for _ in range(40):
-        offs = requests.get(f"{base_url}/api/riders/{on_r['id']}/offers", headers=hdr(on_r["token"]), timeout=5).json()["offers"]
+        offs = requests.get(f"{base_url}/api/riders/{on_r['id']}/offers", headers=hdr(on_r["token"]), timeout=20).json()["offers"]
         if any(o["order_id"] == o_loc["id"] for o in offs):
             got_online = True
             break
         time.sleep(0.05)
-    off_offs = requests.get(f"{base_url}/api/riders/{off_r['id']}/offers", headers=hdr(off_r["token"]), timeout=5).json()["offers"]
+    off_offs = requests.get(f"{base_url}/api/riders/{off_r['id']}/offers", headers=hdr(off_r["token"]), timeout=20).json()["offers"]
     if got_online and len(off_offs) == 0:
         pts += 5
     else:
@@ -218,20 +223,20 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
         f"{base_url}/api/orders",
         json={"restaurant_id": tr_rest["id"], "total": 300.0, "delivery_location": {"lat": 25.1300, "lng": 76.1300}},
         headers=hdr(tr_c["token"]),
-        timeout=5,
+        timeout=20,
     ).json()
     pay(tr_o["id"], 300.0)
-    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "READY"}, headers=hdr(tr_rest["token"]), timeout=5)
+    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "READY"}, headers=hdr(tr_rest["token"]), timeout=20)
 
     tr_offer = None
     for _ in range(40):
-        offs = requests.get(f"{base_url}/api/riders/{tr_r['id']}/offers", headers=hdr(tr_r["token"]), timeout=5).json()["offers"]
+        offs = requests.get(f"{base_url}/api/riders/{tr_r['id']}/offers", headers=hdr(tr_r["token"]), timeout=20).json()["offers"]
         if offs:
             tr_offer = offs[0]["offer_id"]
             break
         time.sleep(0.05)
-    requests.post(f"{base_url}/api/riders/{tr_r['id']}/offers/{tr_offer}/accept", headers=hdr(tr_r["token"]), timeout=5)
-    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "PICKED_UP"}, headers=hdr(tr_r["token"]), timeout=5)
+    requests.post(f"{base_url}/api/riders/{tr_r['id']}/offers/{tr_offer}/accept", headers=hdr(tr_r["token"]), timeout=20)
+    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "PICKED_UP"}, headers=hdr(tr_r["token"]), timeout=20)
 
     sse_events = []
     def _sse_reader():
@@ -248,11 +253,11 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
     sse_t = threading.Thread(target=_sse_reader)
     sse_t.start()
     time.sleep(0.35)
-    requests.post(f"{base_url}/api/riders/{tr_r['id']}/location", json={"lat": 25.1100, "lng": 76.1100}, headers=hdr(tr_r["token"]), timeout=5)
+    requests.post(f"{base_url}/api/riders/{tr_r['id']}/location", json={"lat": 25.1100, "lng": 76.1100}, headers=hdr(tr_r["token"]), timeout=20)
     time.sleep(0.2)
-    requests.post(f"{base_url}/api/riders/{tr_r['id']}/location", json={"lat": 25.1250, "lng": 76.1250}, headers=hdr(tr_r["token"]), timeout=5)
+    requests.post(f"{base_url}/api/riders/{tr_r['id']}/location", json={"lat": 25.1250, "lng": 76.1250}, headers=hdr(tr_r["token"]), timeout=20)
     time.sleep(0.2)
-    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "DELIVERED"}, headers=hdr(tr_r["token"]), timeout=5)
+    requests.post(f"{base_url}/api/orders/{tr_o['id']}/status", json={"status": "DELIVERED"}, headers=hdr(tr_r["token"]), timeout=20)
     sse_t.join(timeout=8)
 
     loc_evts = [e for e in sse_events if e.get("event") == "location_update"]
@@ -266,7 +271,7 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
     pts = 0
     s1 = requests.post(f"{base_url}/api/support/ask", json={"order_id": tr_o["id"], "question": "Where is my order?"}, headers=hdr(tr_c["token"]), timeout=10)
     s2 = requests.post(f"{base_url}/api/support/ask", json={"order_id": o_loc["id"], "question": "Why is my order late?"}, headers=hdr(loc_cust["token"]), timeout=10)
-    s3_404 = requests.post(f"{base_url}/api/support/ask", json={"order_id": "ord_nonexistent_999", "question": "Where is it?"}, headers=hdr(tr_c["token"]), timeout=5)
+    s3_404 = requests.post(f"{base_url}/api/support/ask", json={"order_id": "ord_nonexistent_999", "question": "Where is it?"}, headers=hdr(tr_c["token"]), timeout=20)
     if (
         s1.status_code == 200 and s1.json()["order_status"] == "DELIVERED" and "DELIVERED" in s1.json()["answer"] and len(s1.json().get("tool_calls", [])) >= 3
         and s2.status_code == 200 and s2.json()["order_status"] == "READY" and s2.json().get("delay_reason") in ("NO_RIDER_AVAILABLE", "RIDER_OFFER_TIMEOUTS")
@@ -319,13 +324,13 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
     sg_actors = requests.post(
         f"{base_url}/api/eval/actors",
         json={"riders": 0, "restaurants": 1, "customers": 3, "near": {"lat": 31.5000, "lng": 75.5000}},
-        timeout=5,
+        timeout=20,
     ).json()
     for c in sg_actors["customers"]:
-        so = requests.post(f"{base_url}/api/orders", json={"restaurant_id": sg_actors["restaurants"][0]["id"], "total": 200.0}, headers=hdr(c["token"]), timeout=5).json()
+        so = requests.post(f"{base_url}/api/orders", json={"restaurant_id": sg_actors["restaurants"][0]["id"], "total": 200.0}, headers=hdr(c["token"]), timeout=20).json()
         pay(so["id"], 200.0)
-        requests.post(f"{base_url}/api/orders/{so['id']}/status", json={"status": "READY"}, headers=hdr(sg_actors["restaurants"][0]["token"]), timeout=5)
-    sg_resp = requests.get(f"{base_url}/api/ops/surge?lat=31.5000&lng=75.5000", timeout=5).json()
+        requests.post(f"{base_url}/api/orders/{so['id']}/status", json={"status": "READY"}, headers=hdr(sg_actors["restaurants"][0]["token"]), timeout=20)
+    sg_resp = requests.get(f"{base_url}/api/ops/surge?lat=31.5000&lng=75.5000", timeout=20).json()
     if sg_resp.get("surge_active") is True and sg_resp.get("surge_multiplier", 1.0) > 1.0 and sg_resp.get("recommended_radius_km", 0) > 5.0:
         bonus_pts += 10
     else:
@@ -339,7 +344,7 @@ def evaluate_live_server(base_url: str, webhook_secret: str = "whsec_aiopen_r2_t
                 f"{base_url}/api/support/ask",
                 json={"order_id": tr_o["id"], "question": "ping"},
                 headers=hdr(tr_c["token"]),
-                timeout=5,
+                timeout=20,
             )
             if rr.status_code == 429 and "Retry-After" in rr.headers:
                 rl_triggered_429 = True

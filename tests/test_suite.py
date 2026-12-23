@@ -18,7 +18,12 @@ import time
 import unittest
 import uuid
 
-import requests
+import requests as _requests
+from requests.adapters import HTTPAdapter as _HTTPAdapter
+requests = _requests.Session()
+_adapter = _HTTPAdapter(pool_connections=32, pool_maxsize=32)
+requests.mount("https://", _adapter)
+requests.mount("http://", _adapter)
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "whsec_aiopen_r2_test")
@@ -35,7 +40,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
     def setUpClass(cls):
         cls.base = BASE_URL
         try:
-            r = requests.get(f"{cls.base}/health", timeout=5)
+            r = requests.get(f"{cls.base}/health", timeout=20)
             r.raise_for_status()
             cls.health = r.json()
         except Exception as exc:
@@ -71,11 +76,11 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         self.assertTrue(self.health["database_ok"])
         self.assertTrue(self.health["redis_ok"])
 
-        r_docs = requests.get(f"{self.base}/docs", timeout=5)
+        r_docs = requests.get(f"{self.base}/docs", timeout=20)
         self.assertEqual(r_docs.status_code, 200)
         self.assertIn("SwaggerUIBundle", r_docs.text)
 
-        r_spec = requests.get(f"{self.base}/openapi.json", timeout=5)
+        r_spec = requests.get(f"{self.base}/openapi.json", timeout=20)
         self.assertEqual(r_spec.status_code, 200)
         spec = r_spec.json()
         self.assertIn("/api/orders", spec["paths"])
@@ -85,7 +90,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         r_reg = requests.post(
             f"{self.base}/api/auth/register",
             json={"email": email, "password": "secret123", "role": "customer", "name": "Alice"},
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_reg.status_code, 201)
         cust_token = r_reg.json()["token"]
@@ -93,11 +98,11 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         r_login = requests.post(
             f"{self.base}/api/auth/login",
             json={"email": email, "password": "secret123"},
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_login.status_code, 200)
 
-        r_unauth = requests.post(f"{self.base}/api/orders", json={"restaurant_id": "x", "total": 100}, timeout=5)
+        r_unauth = requests.post(f"{self.base}/api/orders", json={"restaurant_id": "x", "total": 100}, timeout=20)
         self.assertEqual(r_unauth.status_code, 401)
         self.assertIn("error", r_unauth.json())
         self.assertIn("code", r_unauth.json()["error"])
@@ -107,7 +112,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/riders/r1/location",
             json={"lat": 28.5, "lng": 77.3},
             headers=self._headers(cust_token),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_forb.status_code, 403)
         self.assertEqual(r_forb.json()["error"]["code"], "FORBIDDEN_ROLE")
@@ -116,7 +121,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders",
             json={"restaurant_id": "", "total": -50},
             headers=self._headers(cust_token),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_bad.status_code, 400)
         self.assertEqual(r_bad.json()["error"]["code"], "VALIDATION_ERROR")
@@ -157,7 +162,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders",
             json={"restaurant_id": rest["id"], "total": 999},
             headers=self._headers(cust["token"], {"Idempotency-Key": idem_key}),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_conflict.status_code, 409)
         self.assertEqual(r_conflict.json()["error"]["code"], "IDEMPOTENCY_CONFLICT")
@@ -166,7 +171,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "ACCEPTED"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_acc_unpaid.status_code, 409)
         self.assertEqual(r_acc_unpaid.json()["error"]["code"], "PAYMENT_REQUIRED")
@@ -175,7 +180,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "DELIVERED"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_jump.status_code, 409)
 
@@ -187,7 +192,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "ACCEPTED"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_acc2.status_code, 200)
 
@@ -195,7 +200,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "READY"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_ready.status_code, 200)
 
@@ -203,13 +208,13 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "CANCELLED"},
             headers=self._headers(cust["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_cust_cancel.status_code, 409)
 
         offer_id = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=20).json()["offers"]
             if offers:
                 offer_id = offers[0]["offer_id"]
                 break
@@ -219,7 +224,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         r_accept = requests.post(
             f"{self.base}/api/riders/{rider['id']}/offers/{offer_id}/accept",
             headers=self._headers(rider["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_accept.status_code, 200)
 
@@ -227,7 +232,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "PICKED_UP"},
             headers=self._headers(rider["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_pick.status_code, 200)
 
@@ -235,7 +240,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "CANCELLED"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_cancel_picked.status_code, 409)
 
@@ -243,14 +248,14 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "DELIVERED"},
             headers=self._headers(rider["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_deliv.status_code, 200)
         r_after = requests.post(
             f"{self.base}/api/orders/{order_id}/status",
             json={"status": "READY"},
             headers=self._headers(rest["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_after.status_code, 409)
 
@@ -264,7 +269,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders",
             json={"restaurant_id": actors["restaurants"][0]["id"], "total": 320.0},
             headers=self._headers(actors["customers"][0]["token"], {"Idempotency-Key": f"pay-{uuid.uuid4().hex}"}),
-            timeout=5,
+            timeout=20,
         ).json()
 
         r_forged = self._pay_order(order["id"], 320.0, secret="wrong_secret")
@@ -288,7 +293,7 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders/{order['id']}/status",
             json={"status": "READY"},
             headers=self._headers(actors["restaurants"][0]["token"]),
-            timeout=5,
+            timeout=20,
         )
         r_dup = self._pay_order(order["id"], 320.0, event_id=evt_id)
         self.assertEqual(r_dup.status_code, 200)
@@ -310,32 +315,32 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/riders/{r1['id']}/location",
             json={"lat": 14.2000, "lng": 79.2000, "timestamp": stale_ts},
             headers=self._headers(r1["token"]),
-            timeout=5,
+            timeout=20,
         )
         requests.post(
             f"{self.base}/api/riders/{r2['id']}/location",
             json={"lat": 14.2100, "lng": 79.2100},
             headers=self._headers(r2["token"]),
-            timeout=5,
+            timeout=20,
         )
 
         order = requests.post(
             f"{self.base}/api/orders",
             json={"restaurant_id": rest["id"], "total": 200.0},
             headers=self._headers(cust["token"]),
-            timeout=5,
+            timeout=20,
         ).json()
         self._pay_order(order["id"], 200.0)
-        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=5)
+        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=20)
 
         got_r2 = False
         for _ in range(40):
-            o2 = requests.get(f"{self.base}/api/riders/{r2['id']}/offers", headers=self._headers(r2["token"]), timeout=5).json()["offers"]
+            o2 = requests.get(f"{self.base}/api/riders/{r2['id']}/offers", headers=self._headers(r2["token"]), timeout=20).json()["offers"]
             if o2:
                 got_r2 = True
                 break
             time.sleep(0.05)
-        o1 = requests.get(f"{self.base}/api/riders/{r1['id']}/offers", headers=self._headers(r1["token"]), timeout=5).json()["offers"]
+        o1 = requests.get(f"{self.base}/api/riders/{r1['id']}/offers", headers=self._headers(r1["token"]), timeout=20).json()["offers"]
         self.assertTrue(got_r2)
         self.assertEqual(len(o1), 0)
 
@@ -350,16 +355,16 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         rest = actors["restaurants"][0]
         cust = actors["customers"][0]
 
-        requests.post(f"{self.base}/api/riders/{r1['id']}/location", json={"lat": 15.3001, "lng": 74.3001}, headers=self._headers(r1["token"]), timeout=5)
-        requests.post(f"{self.base}/api/riders/{r2['id']}/location", json={"lat": 15.3100, "lng": 74.3100}, headers=self._headers(r2["token"]), timeout=5)
+        requests.post(f"{self.base}/api/riders/{r1['id']}/location", json={"lat": 15.3001, "lng": 74.3001}, headers=self._headers(r1["token"]), timeout=20)
+        requests.post(f"{self.base}/api/riders/{r2['id']}/location", json={"lat": 15.3100, "lng": 74.3100}, headers=self._headers(r2["token"]), timeout=20)
 
-        order = requests.post(f"{self.base}/api/orders", json={"restaurant_id": rest["id"], "total": 180.0}, headers=self._headers(cust["token"]), timeout=5).json()
+        order = requests.post(f"{self.base}/api/orders", json={"restaurant_id": rest["id"], "total": 180.0}, headers=self._headers(cust["token"]), timeout=20).json()
         self._pay_order(order["id"], 180.0)
-        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=5)
+        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=20)
 
         r1_offer = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{r1['id']}/offers", headers=self._headers(r1["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{r1['id']}/offers", headers=self._headers(r1["token"]), timeout=20).json()["offers"]
             if offers:
                 r1_offer = offers[0]["offer_id"]
                 break
@@ -369,26 +374,26 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         deadline = time.time() + offer_ttl + 1.2
         while time.time() < deadline:
             time.sleep(min(4.0, max(0.1, deadline - time.time())))
-            requests.post(f"{self.base}/api/riders/{r1['id']}/location", json={"lat": 15.3001, "lng": 74.3001}, headers=self._headers(r1["token"]), timeout=5)
-            requests.post(f"{self.base}/api/riders/{r2['id']}/location", json={"lat": 15.3100, "lng": 74.3100}, headers=self._headers(r2["token"]), timeout=5)
+            requests.post(f"{self.base}/api/riders/{r1['id']}/location", json={"lat": 15.3001, "lng": 74.3001}, headers=self._headers(r1["token"]), timeout=20)
+            requests.post(f"{self.base}/api/riders/{r2['id']}/location", json={"lat": 15.3100, "lng": 74.3100}, headers=self._headers(r2["token"]), timeout=20)
 
         r_late = requests.post(
             f"{self.base}/api/riders/{r1['id']}/offers/{r1_offer}/accept",
             headers=self._headers(r1["token"]),
-            timeout=5,
+            timeout=20,
         )
         self.assertEqual(r_late.status_code, 409)
         self.assertEqual(r_late.json()["error"]["code"], "OFFER_EXPIRED")
 
         r2_offer = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{r2['id']}/offers", headers=self._headers(r2["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{r2['id']}/offers", headers=self._headers(r2["token"]), timeout=20).json()["offers"]
             if offers:
                 r2_offer = offers[0]["offer_id"]
                 break
             time.sleep(0.05)
         self.assertIsNotNone(r2_offer)
-        r_acc = requests.post(f"{self.base}/api/riders/{r2['id']}/offers/{r2_offer}/accept", headers=self._headers(r2["token"]), timeout=5)
+        r_acc = requests.post(f"{self.base}/api/riders/{r2['id']}/offers/{r2_offer}/accept", headers=self._headers(r2["token"]), timeout=20)
         self.assertEqual(r_acc.status_code, 200)
         self.assertEqual(r_acc.json()["order"]["rider_id"], r2["id"])
 
@@ -403,13 +408,13 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         custs = actors["customers"]
 
         for c in custs:
-            o = requests.post(f"{self.base}/api/orders", json={"restaurant_id": rest["id"], "total": 150.0}, headers=self._headers(c["token"]), timeout=5).json()
+            o = requests.post(f"{self.base}/api/orders", json={"restaurant_id": rest["id"], "total": 150.0}, headers=self._headers(c["token"]), timeout=20).json()
             self._pay_order(o["id"], 150.0)
-            requests.post(f"{self.base}/api/orders/{o['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=5)
+            requests.post(f"{self.base}/api/orders/{o['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=20)
 
         first_offer = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=20).json()["offers"]
             if offers:
                 first_offer = offers[0]["offer_id"]
                 break
@@ -427,20 +432,20 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
 
         second_offer = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=20).json()["offers"]
             if offers:
                 second_offer = offers[0]
                 break
             time.sleep(0.05)
         self.assertIsNotNone(second_offer)
         self.assertIsNotNone(second_offer.get("batched_with_order_id"))
-        r2_acc = requests.post(f"{self.base}/api/riders/{rider['id']}/offers/{second_offer['offer_id']}/accept", headers=self._headers(rider["token"]), timeout=5)
+        r2_acc = requests.post(f"{self.base}/api/riders/{rider['id']}/offers/{second_offer['offer_id']}/accept", headers=self._headers(rider["token"]), timeout=20)
         self.assertEqual(r2_acc.status_code, 200)
 
         time.sleep(0.5)
-        offers_at_cap = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=5).json()["offers"]
+        offers_at_cap = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=20).json()["offers"]
         self.assertEqual(len(offers_at_cap), 0)
-        metrics = requests.get(f"{self.base}/api/ops/metrics", timeout=5).json()
+        metrics = requests.get(f"{self.base}/api/ops/metrics", timeout=20).json()
         self.assertEqual(metrics["double_assigned_orders"], 0)
         self.assertEqual(metrics["rider_capacity_violations"], 0)
         self.assertGreaterEqual(metrics["batched_orders"], 1)
@@ -459,20 +464,20 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
             f"{self.base}/api/orders",
             json={"restaurant_id": rest["id"], "total": 400.0, "delivery_location": {"lat": 17.5300, "lng": 76.5300}},
             headers=self._headers(cust["token"]),
-            timeout=5,
+            timeout=20,
         ).json()
         self._pay_order(order["id"], 400.0)
-        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=5)
+        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "READY"}, headers=self._headers(rest["token"]), timeout=20)
 
         offer_id = None
         for _ in range(40):
-            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=5).json()["offers"]
+            offers = requests.get(f"{self.base}/api/riders/{rider['id']}/offers", headers=self._headers(rider["token"]), timeout=20).json()["offers"]
             if offers:
                 offer_id = offers[0]["offer_id"]
                 break
             time.sleep(0.05)
-        requests.post(f"{self.base}/api/riders/{rider['id']}/offers/{offer_id}/accept", headers=self._headers(rider["token"]), timeout=5)
-        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "PICKED_UP"}, headers=self._headers(rider["token"]), timeout=5)
+        requests.post(f"{self.base}/api/riders/{rider['id']}/offers/{offer_id}/accept", headers=self._headers(rider["token"]), timeout=20)
+        requests.post(f"{self.base}/api/orders/{order['id']}/status", json={"status": "PICKED_UP"}, headers=self._headers(rider["token"]), timeout=20)
 
         received_events = []
 
@@ -492,9 +497,9 @@ class TomatoIntegrationTestSuite(unittest.TestCase):
         t.start()
         time.sleep(0.35)
 
-        requests.post(f"{self.base}/api/riders/{rider['id']}/location", json={"lat": 17.5100, "lng": 76.5100}, headers=self._headers(rider["token"]), timeout=5)
+        requests.post(f"{self.base}/api/riders/{rider['id']}/location", json={"lat": 17.5100, "lng": 76.5100}, headers=self._headers(rider["token"]), timeout=20)
         time.sleep(0.2)
-        requests.post(f"{self.base}/api/riders/{rider['id']}/location", json={"lat": 17.5250, "lng": 76.5250}, headers=self._headers(rider["token"]), timeout=5)
+        requests.post(f"{self.base}/api/riders/{rider['id']}/location", json={"lat": 17.5250, "lng": 76.5250}, headers=self._headers(rider["token"]), timeout=20)
         t.join(timeout=8)
 
         self.assertGreaterEqual(len(received_events), 3)
