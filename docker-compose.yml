@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato_password
+      POSTGRES_DB: tomato_dispatch
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato_dispatch"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: 8000
+      DATABASE_URL: postgresql://tomato:tomato_password@postgres:5432/tomato_dispatch
+      REDIS_URL: redis://redis:6379/0
+      DB_POOL_MIN: 4
+      DB_POOL_MAX: 32
+      REDIS_MAX_CONNECTIONS: 128
+      ENABLE_EVAL_HOOKS: "true"
+      WEBHOOK_SECRET: whsec_aiopen_r2_test
+      JWT_SECRET: prod_jwt_secret_replace_in_cloud
+      DISPATCH_WORKERS: 4
+      DISPATCH_BRPOP_TIMEOUT_SECONDS: 5
+      ENABLE_BATCHING: "true"
+      ENABLE_SURGE: "true"
+      ENABLE_RATE_LIMIT: "true"
+      RATE_LIMIT_DEFAULT_RPM: 2400
+      RATE_LIMIT_LOCATION_RPM: 6000
+      RATE_LIMIT_SUPPORT_RPM: 60
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:

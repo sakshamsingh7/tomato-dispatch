@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: tomato-dispatch-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: WEBHOOK_SECRET
+        value: "whsec_aiopen_r2_test"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-dispatch-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: tomato-dispatch-redis
+          property: connectionString
+      - key: ENABLE_BATCHING
+        value: "true"
+      - key: ENABLE_SURGE
+        value: "true"
+      - key: ENABLE_RATE_LIMIT
+        value: "true"
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: redis
+    name: tomato-dispatch-redis
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+databases:
+  - name: tomato-dispatch-db
+    plan: free
+    databaseName: tomato_dispatch
+    user: tomato
