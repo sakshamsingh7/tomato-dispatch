@@ -148,21 +148,22 @@ class DispatchService:
             if r not in search_radii:
                 search_radii.append(r)
 
-        selected: Optional[Tuple[float, str, float, Optional[str]]] = None
+        selected_list: List[Tuple[float, str, float, Optional[str]]] = []
 
         for radius_km in search_radii:
             nearby = self.cache.search_nearby_riders(pickup_lat, pickup_lng, radius_km=radius_km, limit=150)
             if not nearby:
                 continue
 
-            online_candidates: List[Tuple[str, float, float, float]] = []
-            for rid, dist_km, rlat, rlng in nearby:
-                if rid in excluded:
-                    continue
-                last_seen = self.cache.get_rider_last_seen(rid)
-                if last_seen is None or last_seen < cutoff:
-                    continue
-                online_candidates.append((rid, dist_km, rlat, rlng))
+            cand_raw = [item for item in nearby if item[0] not in excluded]
+            if not cand_raw:
+                continue
+            last_seen_map = self.cache.get_riders_last_seen([c[0] for c in cand_raw])
+            online_candidates: List[Tuple[str, float, float, float]] = [
+                (rid, dist_km, rlat, rlng)
+                for rid, dist_km, rlat, rlng in cand_raw
+                if (last_seen_map.get(rid) or 0.0) >= cutoff
+            ]
 
             if not online_candidates:
                 continue
@@ -171,7 +172,8 @@ class DispatchService:
             rider_rows = self.store.get_riders_by_ids(cand_ids)
             pending_counts = self.store.get_pending_offer_counts_by_rider(cand_ids, now)
 
-            scored: List[Tuple[float, str, float, Optional[str]]] = []
+            idle_scored: List[Tuple[float, str, float, Optional[str]]] = []
+            batch_candidates: List[Tuple[str, float, float, float, int, int]] = []
             for rid, dist_km, rlat, rlng in online_candidates:
                 row = rider_rows.get(rid)
                 if not row:
@@ -184,11 +186,31 @@ class DispatchService:
                     continue
 
                 if active == 0 and pending == 0:
-                    scored.append((dist_km, rid, dist_km, None))
+                    idle_scored.append((dist_km, rid, dist_km, None))
                 else:
-                    existing_orders = self.store.get_active_orders_for_rider(rid)
+                    batch_candidates.append((rid, dist_km, rlat, rlng, active, pending))
+
+            scored: List[Tuple[float, str, float, Optional[str]]] = list(idle_scored)
+            idle_cutoff = (
+                sorted(idle_scored, key=lambda x: x[0])[7][0]
+                if len(idle_scored) >= 8
+                else float("inf")
+            )
+            # RouteBatcher penalty is always >= 0.5 km, so riders with dist_km + 0.5 >= idle_cutoff cannot beat top-8 idle riders.
+            busy_to_check = [b for b in batch_candidates if b[1] + 0.5 < idle_cutoff][:25]
+            if busy_to_check:
+                active_ids = [b[0] for b in busy_to_check if b[4] > 0]
+                active_map = self.store.get_active_orders_for_riders(active_ids) if active_ids else {}
+                pending_needed_ids = [b[0] for b in busy_to_check if b[5] > 0 and not active_map.get(b[0])]
+                pending_map = (
+                    self.store.get_pending_offer_orders_for_riders(pending_needed_ids, now)
+                    if pending_needed_ids
+                    else {}
+                )
+                for rid, dist_km, rlat, rlng, active, pending in busy_to_check:
+                    existing_orders = active_map.get(rid) or []
                     if not existing_orders and pending > 0:
-                        existing_orders = self.store.get_pending_offer_orders_for_rider(rid, now)
+                        existing_orders = pending_map.get(rid) or []
                     compatible, batched_with, penalty_km = self.batcher.evaluate_batch(
                         new_order=order,
                         rider_lat=rlat,
@@ -201,37 +223,35 @@ class DispatchService:
 
             if scored:
                 scored.sort(key=lambda x: x[0])
-                selected = scored[0]
+                selected_list = scored[:8]
                 break
 
-        if not selected:
+        if not selected_list:
             if excluded:
                 nearby_any = self.cache.search_nearby_riders(
                     pickup_lat, pickup_lng, radius_km=self.settings.dispatch_max_radius_km, limit=200
                 )
-                online_any = [
-                    rid for rid, _, _, _ in nearby_any if (self.cache.get_rider_last_seen(rid) or 0.0) >= cutoff
-                ]
+                any_ids = [rid for rid, _, _, _ in nearby_any]
+                any_seen = self.cache.get_riders_last_seen(any_ids)
+                online_any = [rid for rid in any_ids if (any_seen.get(rid) or 0.0) >= cutoff]
                 if online_any and all(rid in excluded for rid in online_any):
                     self.store.clear_excluded_riders(order_id)
             self.enqueue_order(order_id, delay_seconds=0.25, reason="no_rider_retry")
             return None
 
-        _, rider_id, dist_km, batched_with = selected
-        offer = self.store.create_dispatch_offer_if_eligible(
+        top_candidates = [(rid, dist_km, batched_with) for _, rid, dist_km, batched_with in selected_list]
+        offer, offer_status = self.store.create_dispatch_offer_for_candidates(
             order_id=order_id,
-            rider_id=rider_id,
-            distance_km=dist_km,
+            candidates=top_candidates,
             ttl_seconds=self.settings.offer_ttl_seconds,
             surge_multiplier=surge_mult,
-            batched_with_order_id=batched_with,
         )
         if not offer:
-            fresh = self.store.get_order(order_id)
-            if fresh and fresh["status"] == "READY" and fresh["rider_id"] is None:
+            if offer_status == "no_eligible_rider":
                 self.enqueue_order(order_id, delay_seconds=0.1, reason="offer_race_retry")
             return None
 
+        rider_id = offer["rider_id"]
         self.cache.publish(
             f"tracking:order:{order_id}",
             {

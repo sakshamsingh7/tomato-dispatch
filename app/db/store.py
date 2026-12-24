@@ -209,6 +209,7 @@ class DataStore:
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_orders_status_rider ON orders (status, rider_id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_ready_unassigned ON orders (pickup_lat, pickup_lng) WHERE status = 'READY' AND rider_id IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_orders_rider_status ON orders (rider_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_riders_online_active ON riders (is_online, active_orders, capacity)",
             """
@@ -496,6 +497,20 @@ class DataStore:
             )
             return [self._serialize_order(r) for r in self._fetchall(cur)]
 
+    def get_active_orders_for_riders(self, rider_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        if not rider_ids:
+            return {}
+        with self._transaction(write=False) as cur:
+            cur.execute(
+                "SELECT * FROM orders WHERE rider_id = ANY(%s) AND status IN ('READY', 'PICKED_UP') "
+                "ORDER BY rider_id ASC, assigned_at ASC",
+                (rider_ids,),
+            )
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            for r in self._fetchall(cur):
+                grouped.setdefault(r["rider_id"], []).append(self._serialize_order(r))
+            return grouped
+
     def get_pending_offer_orders_for_rider(self, rider_id: str, now: float) -> List[Dict[str, Any]]:
         with self._transaction(write=False) as cur:
             cur.execute(
@@ -506,6 +521,25 @@ class DataStore:
                 (rider_id, now),
             )
             return [self._serialize_order(r) for r in self._fetchall(cur)]
+
+    def get_pending_offer_orders_for_riders(
+        self, rider_ids: List[str], now: float
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        if not rider_ids:
+            return {}
+        with self._transaction(write=False) as cur:
+            cur.execute(
+                "SELECT o.rider_id AS offer_rider_id, ord.* FROM dispatch_offers o "
+                "JOIN orders ord ON ord.id = o.order_id "
+                "WHERE o.rider_id = ANY(%s) AND o.status = 'PENDING' AND o.expires_at > %s "
+                "ORDER BY o.rider_id ASC, o.created_at ASC",
+                (rider_ids, now),
+            )
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            for r in self._fetchall(cur):
+                rid = r.pop("offer_rider_id")
+                grouped.setdefault(rid, []).append(self._serialize_order(r))
+            return grouped
 
     def get_unassigned_ready_order_coords(self) -> List[Tuple[float, float]]:
         with self._transaction(write=False) as cur:
@@ -890,6 +924,106 @@ class DataStore:
                 "created_at": now,
                 "expires_at": expires_at,
             }
+
+    def create_dispatch_offer_for_candidates(
+        self,
+        order_id: str,
+        candidates: List[Tuple[str, float, Optional[str]]],
+        ttl_seconds: float,
+        surge_multiplier: float = 1.0,
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        for rider_id, distance_km, batched_with_order_id in candidates:
+            now = _now()
+            expires_at = now + ttl_seconds
+            with self._transaction(write=True) as cur:
+                cur.execute("SELECT * FROM riders WHERE id = %s FOR UPDATE", (rider_id,))
+                rider = self._fetchone(cur)
+                if not rider or int(rider["active_orders"]) >= int(rider["capacity"]):
+                    continue
+
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM dispatch_offers "
+                    "WHERE rider_id = %s AND status = 'PENDING' AND expires_at > %s",
+                    (rider_id, now),
+                )
+                pending_cnt = int(self._fetchone(cur)["cnt"])
+                if int(rider["active_orders"]) + pending_cnt >= int(rider["capacity"]):
+                    continue
+
+                cur.execute("SELECT * FROM orders WHERE id = %s FOR UPDATE", (order_id,))
+                order = self._fetchone(cur)
+                if not order or order["status"] != "READY" or order["rider_id"] is not None:
+                    return None, "order_unavailable"
+
+                cur.execute(
+                    "SELECT id FROM dispatch_offers WHERE order_id = %s AND status = 'PENDING' AND expires_at > %s",
+                    (order_id, now),
+                )
+                if cur.fetchone():
+                    return None, "order_unavailable"
+
+                effective_batch_id = batched_with_order_id
+                if effective_batch_id is None and int(rider["active_orders"]) >= 1:
+                    cur.execute(
+                        "SELECT id FROM orders WHERE rider_id = %s AND status IN ('READY', 'PICKED_UP') "
+                        "ORDER BY assigned_at ASC LIMIT 1",
+                        (rider_id,),
+                    )
+                    act = self._fetchone(cur)
+                    if act:
+                        effective_batch_id = act["id"]
+
+                cur.execute("SELECT COUNT(*) AS cnt FROM dispatch_offers WHERE order_id = %s", (order_id,))
+                attempt_no = int(self._fetchone(cur)["cnt"]) + 1
+
+                offer_id = _new_id("off")
+                cur.execute(
+                    "INSERT INTO dispatch_offers ("
+                    "id, order_id, rider_id, status, distance_km, surge_multiplier, batched_with_order_id, "
+                    "attempt_number, created_at, expires_at"
+                    ") VALUES (%s, %s, %s, 'PENDING', %s, %s, %s, %s, %s, %s)",
+                    (
+                        offer_id,
+                        order_id,
+                        rider_id,
+                        round(distance_km, 3),
+                        surge_multiplier,
+                        effective_batch_id,
+                        attempt_no,
+                        now,
+                        expires_at,
+                    ),
+                )
+                self._log_event_in_tx(
+                    cur,
+                    order_id,
+                    "DISPATCH_OFFER_CREATED",
+                    actor_id="dispatch_worker",
+                    actor_role="system",
+                    details={
+                        "offer_id": offer_id,
+                        "rider_id": rider_id,
+                        "distance_km": round(distance_km, 3),
+                        "attempt": attempt_no,
+                        "expires_at": expires_at,
+                        "batched_with_order_id": effective_batch_id,
+                        "surge_multiplier": surge_multiplier,
+                    },
+                    ts=now,
+                )
+                return {
+                    "offer_id": offer_id,
+                    "order_id": order_id,
+                    "rider_id": rider_id,
+                    "status": "PENDING",
+                    "distance_km": round(distance_km, 3),
+                    "surge_multiplier": surge_multiplier,
+                    "batched_with_order_id": effective_batch_id,
+                    "attempt_number": attempt_no,
+                    "created_at": now,
+                    "expires_at": expires_at,
+                }, "created"
+        return None, "no_eligible_rider"
 
     def get_rider_active_offers(self, rider_id: str) -> List[Dict[str, Any]]:
         now = _now()

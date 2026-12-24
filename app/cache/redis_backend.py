@@ -174,6 +174,15 @@ class RedisBackend:
         score = self._client.zscore(self.LAST_SEEN_KEY, rider_id)
         return float(score) if score is not None else None
 
+    def get_riders_last_seen(self, rider_ids: List[str]) -> Dict[str, Optional[float]]:
+        if not rider_ids:
+            return {}
+        scores = self._client.zmscore(self.LAST_SEEN_KEY, rider_ids)
+        return {
+            rid: (float(score) if score is not None else None)
+            for rid, score in zip(rider_ids, scores)
+        }
+
     def search_nearby_riders(
         self, lat: float, lng: float, radius_km: float, limit: int = 150
     ) -> List[Tuple[str, float, float, float]]:

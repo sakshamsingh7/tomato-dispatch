@@ -44,7 +44,7 @@ class Settings:
     dispatch_brpop_timeout_seconds: int = int(os.getenv("DISPATCH_BRPOP_TIMEOUT_SECONDS", "5"))
     dispatch_initial_radius_km: float = float(os.getenv("DISPATCH_INITIAL_RADIUS_KM", "5.0"))
     dispatch_max_radius_km: float = float(os.getenv("DISPATCH_MAX_RADIUS_KM", "50.0"))
-    offer_sweep_interval_seconds: float = float(os.getenv("OFFER_SWEEP_INTERVAL_SECONDS", "0.5"))
+    offer_sweep_interval_seconds: float = float(os.getenv("OFFER_SWEEP_INTERVAL_SECONDS", "0.2"))
     offline_sweep_interval_seconds: float = float(os.getenv("OFFLINE_SWEEP_INTERVAL_SECONDS", "5.0"))
 
     # Bonus: Batching
@@ -93,7 +93,7 @@ class Settings:
             dispatch_brpop_timeout_seconds=int(os.getenv("DISPATCH_BRPOP_TIMEOUT_SECONDS", "5")),
             dispatch_initial_radius_km=float(os.getenv("DISPATCH_INITIAL_RADIUS_KM", "5.0")),
             dispatch_max_radius_km=float(os.getenv("DISPATCH_MAX_RADIUS_KM", "50.0")),
-            offer_sweep_interval_seconds=float(os.getenv("OFFER_SWEEP_INTERVAL_SECONDS", "0.5")),
+            offer_sweep_interval_seconds=float(os.getenv("OFFER_SWEEP_INTERVAL_SECONDS", "0.2")),
             offline_sweep_interval_seconds=float(os.getenv("OFFLINE_SWEEP_INTERVAL_SECONDS", "5.0")),
             enable_batching=_bool_env("ENABLE_BATCHING", True),
             batch_max_pickup_distance_km=float(os.getenv("BATCH_MAX_PICKUP_DISTANCE_KM", "3.0")),

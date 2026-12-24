@@ -20,7 +20,7 @@ class SurgeEngine:
         self.cache = cache
         self._cache_lock = threading.Lock()
         self._zone_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-        self._cache_ttl_seconds = 0.25
+        self._cache_ttl_seconds = 1.5
 
     def cell_key(self, lat: float, lng: float) -> str:
         p = self.settings.surge_grid_precision
@@ -47,9 +47,11 @@ class SurgeEngine:
 
         cutoff = now - self.settings.rider_offline_seconds
         nearby = self.cache.search_nearby_riders(lat, lng, radius_km=self.settings.dispatch_initial_radius_km, limit=200)
+        nearby_ids = [rid for rid, _, _, _ in nearby]
+        last_seen_map = self.cache.get_riders_last_seen(nearby_ids)
         online_ids = [
-            rid for rid, _, _, _ in nearby
-            if (self.cache.get_rider_last_seen(rid) or 0.0) >= cutoff
+            rid for rid in nearby_ids
+            if (last_seen_map.get(rid) or 0.0) >= cutoff
         ]
         rider_rows = self.store.get_riders_by_ids(online_ids)
         available_capacity = sum(

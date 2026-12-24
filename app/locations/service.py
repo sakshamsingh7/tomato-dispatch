@@ -189,7 +189,7 @@ class LocationService:
             "rider_id": rider_id,
             "lat": lat,
             "lng": lng,
-            "is_online": True,
+            "is_online": now >= cutoff,
             "updated_at": now,
             "active_orders_notified": len(published_orders),
         }
