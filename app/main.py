@@ -438,14 +438,19 @@ def create_app(settings: Optional[Settings] = None, start_workers: bool = True) 
     return app
 
 
+import threading
+
 # Default WSGI instance for Gunicorn: `gunicorn app.main:wsgi_app`
 _default_app: Optional[TomatoApplication] = None
+_default_app_lock = threading.Lock()
 
 
 def wsgi_app(environ, start_response):
     global _default_app
     if _default_app is None:
-        _default_app = create_app()
+        with _default_app_lock:
+            if _default_app is None:
+                _default_app = create_app()
     return _default_app(environ, start_response)
 
 

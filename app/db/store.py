@@ -940,6 +940,18 @@ class DataStore:
             )
             return self._fetchall(cur)
 
+    def expire_pending_offers_for_riders(self, rider_ids: List[str], now: Optional[float] = None) -> int:
+        if not rider_ids:
+            return 0
+        ts = _now() if now is None else now
+        with self._transaction(write=True) as cur:
+            cur.execute(
+                "UPDATE dispatch_offers SET expires_at = %s "
+                "WHERE rider_id = ANY(%s) AND status = 'PENDING' AND expires_at > %s",
+                (ts - 1.0, rider_ids, ts),
+            )
+            return cur.rowcount
+
     def expire_stale_offers(self, now: float) -> List[Tuple[str, str, str]]:
         expired: List[Tuple[str, str, str]] = []
         with self._transaction(write=True) as cur:

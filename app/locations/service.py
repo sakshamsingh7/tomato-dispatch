@@ -118,16 +118,18 @@ class LocationService:
         if actor_role == "rider" and actor_id != rider_id:
             raise forbidden("Riders can only update their own location", code="FORBIDDEN_RIDER_ACCESS")
 
+        now = float(timestamp) if timestamp is not None else time.time()
+        cutoff = time.time() - self.settings.rider_offline_seconds
+
         # Validate rider exists (fast lookup only if unseen in cache)
         if self.cache.get_rider_last_seen(rider_id) is None:
             rider = self.store.get_rider(rider_id)
             if not rider:
                 raise not_found(f"Rider '{rider_id}' not found", code="RIDER_NOT_FOUND")
             # Mark online in DB once when reconnecting from cold/offline state
-            if not rider.get("is_online"):
+            if now >= cutoff and not rider.get("is_online"):
                 self.store.mark_rider_online_snapshot(rider_id, lat, lng, time.time())
 
-        now = float(timestamp) if timestamp is not None else time.time()
         self.cache.update_rider_location(
             rider_id=rider_id,
             lat=lat,
@@ -137,6 +139,11 @@ class LocationService:
             heading=heading,
         )
         self._ping_count += 1
+
+        if now < cutoff:
+            self.cache.prune_offline_riders(cutoff)
+            self.store.set_riders_offline([rider_id])
+            self.store.expire_pending_offers_for_riders([rider_id])
 
         # Fan out live tracking updates to every active order carried by this rider
         active_order_ids = self.cache.get_rider_active_orders(rider_id)
@@ -199,6 +206,7 @@ class LocationService:
         offline_ids = self.cache.prune_offline_riders(cutoff)
         if offline_ids:
             self.store.set_riders_offline(offline_ids)
+            self.store.expire_pending_offers_for_riders(offline_ids)
         return offline_ids
 
     @property
