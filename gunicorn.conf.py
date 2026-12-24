@@ -6,3 +6,4 @@ workers = 1
 threads = 64
 timeout = 0
 graceful_timeout = 30
+keepalive = 75
