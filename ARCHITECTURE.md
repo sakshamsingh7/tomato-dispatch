@@ -109,3 +109,18 @@ At 50,000 orders/day with ~2,000 peak active riders pinging every 5 seconds, loc
 | `tomato:dispatch:delayed` | ZSET | Delayed retry queue promoted atomically via Lua |
 | `tracking:order:<id>` | Pub/Sub | Real-time SSE events (`location_update`, `status_update`, `rider_assigned`) |
 | `tomato:rl:<bucket>:<actor>` | ZSET | Atomic Lua sliding-window rate limiter |
+
+---
+
+## 4. Trade-offs
+
+| Decision | Chosen Approach | Alternative Considered | Trade-off Accepted | Next Step at Scale |
+| :--- | :--- | :--- | :--- | :--- |
+| **Worker topology** | 4 dispatch + 2 sweeper threads inside the Gunicorn `gthread` worker | Separate worker container / Celery | Simpler single-container deployment and shared route cache, at the cost of sharing CPU/GIL with HTTP threads | Split dispatch workers and sweepers into a dedicated worker service |
+| **Queue primitive** | Redis `LIST` (`LPUSH`/`BRPOP`) + atomic Lua delayed retry `ZSET` | Redis Streams / RabbitMQ / SQS | Sub-millisecond wakeup and low complexity, but an in-flight popped job can be lost on an abrupt process crash | Migrate to Redis Streams consumer groups (`XREADGROUP` / `XACK` / `XAUTOCLAIM`) |
+| **Location storage** | Pipelined Redis `GEO` + `ZSET` heartbeats (`ZMSCORE` batch checks), zero SQL on normal pings | PostGIS or writing every 5s ping to PostgreSQL | Sustains 1,000+ pings/sec without Postgres write pressure, at the cost of not retaining full GPS breadcrumb history in SQL | Async batch export to TimescaleDB or object storage |
+| **Concurrency control** | PostgreSQL `SELECT ... FOR UPDATE` (canonical `riders -> orders -> dispatch_offers` lock order) + partial `UNIQUE` + `CHECK` | Redis distributed locks (Redlock) or optimistic retries alone | Slight lock contention under extreme bursts (mitigated by inline top-8 candidate fallback) in exchange for strict ACID guarantees | Shard dispatch queues and partition tables by city/zone |
+| **ETA estimation** | Haversine distance × `1.35` road factor at live speed (fallback `22 km/h`) + `90s` handoff (+ `180s` if batched) | External routing API (OSRM / Google Routes) | Zero external latency, cost, or rate-limit risk during 5s GPS fanout, at the cost of ignoring live traffic and one-way roads | Self-hosted OSRM/Valhalla with short-TTL cell-pair caching |
+| **Live tracking** | Server-Sent Events (`GET /api/orders/:id/track`) over Redis Pub/Sub | WebSockets | One-way updates work cleanly over standard HTTP/proxies, though each open stream holds one WSGI thread in `gthread` mode | Move SSE fanout to an async ASGI/Go gateway for tens of thousands of concurrent streams |
+| **AI Support (`/api/support/ask`)** | Always run 4 read-only DB/Redis tools + deterministic `classify_delay()`; optional guarded Gemini phrasing | Autonomous LLM function-calling loop on every request | Less conversational when `GEMINI_API_KEY` is unset, but guarantees zero hallucinated statuses, `<50ms` latency, and burst safety | Add per-order response caching and a circuit-broken async LLM layer |
+| **Deployment & pooling** | Co-located `web`, PostgreSQL 16, and Redis 7 on Railway (`keepalive = 75`, `DB_POOL_MAX = 40`) | Multi-region active-active cluster | Sub-millisecond private DB/Redis calls and safe rolling deploys (`2 × 40 = 80 < 100`), though cross-continent unpooled clients pay WAN TLS RTT | Deploy regional cells near target metros (e.g., `ap-south` / `asia-southeast`) |
